@@ -5,6 +5,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Documentation tooling only, not needed at runtime
+    ignore:
+      - dependency-name: "sphinx"
+      - dependency-name: "sphinx-rtd-theme"
+      - dependency-name: "sphinx-autodoc-typehints"
+      - dependency-name: "myst-parser"
     groups:
       python-dependencies:
         patterns: ["*"]
