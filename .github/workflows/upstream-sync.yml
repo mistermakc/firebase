@@ -1,0 +1,90 @@
+# Keeps this repository up to date with sdb9696/firebase-messaging.
+# Every week: fetch upstream, replay our own commits on top, run the tests.
+# Green: push main and create a release tag that Home Assistant can install.
+# Red or conflict: nothing is pushed, an issue is opened instead.
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"  # Mondays 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/sdb9696/firebase-messaging.git
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM"
+          git fetch upstream main --tags
+          echo "UPSTREAM_SHA=$(git rev-parse --short upstream/main)" >> "$GITHUB_ENV"
+
+      - name: Check for new upstream commits
+        id: check
+        run: |
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Rebase our commits onto upstream
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        id: rebase
+        run: git rebase upstream/main
+
+      - uses: astral-sh/setup-uv@v6
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+
+      - name: Run tests
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          uv sync
+          uv run pytest -q
+
+      - name: Push main and create release tag
+        if: steps.check.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          git push --force-with-lease origin HEAD:main
+          base=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
+          version="${base}.post1"
+          tag="v${version}-${UPSTREAM_SHA}"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag exists already."; exit 0
+          fi
+          git switch -c release-build
+          sed -i "0,/^version = .*/s//version = \"${version}\"/" pyproject.toml
+          git commit -am "Release ${version} (upstream ${UPSTREAM_SHA})"
+          git tag "$tag"
+          git push origin "$tag"
+          gh release create "$tag" --title "$tag" \
+            --notes "Upstream ${UPSTREAM_SHA} plus own fixes. Install: firebase-messaging @ git+https://github.com/${GITHUB_REPOSITORY}@${tag}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Open issue on failure
+        if: failure()
+        run: |
+          gh issue create \
+            --title "Upstream sync failed ($UPSTREAM_SHA)" \
+            --body "The weekly sync could not rebase or the tests failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
