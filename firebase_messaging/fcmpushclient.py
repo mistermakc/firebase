@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import ssl
 import struct
 import time
@@ -82,6 +83,25 @@ class FcmPushClientRunState(Enum):
     RESETTING = (6,)
     STOPPING = (7,)
     STOPPED = (8,)
+
+
+def _b64decode_padded(value: str) -> bytes:
+    """Decode urlsafe base64 that may arrive without '=' padding."""
+    data = value.strip().encode("ascii")
+    return urlsafe_b64decode(data + b"=" * (-len(data) % 4))
+
+
+def _header_param(header: str, name: str) -> str:
+    """Return one parameter from a Web Push header such as crypto-key.
+
+    The value can hold several parameters, for example
+    ``dh=<key>;p256ecdsa=<vapid key>`` or ``salt=<salt>;rs=4096``.
+    """
+    for part in re.split(r"[;,]", header):
+        key, sep, val = part.strip().partition("=")
+        if sep and key.strip().lower() == name:
+            return val.strip()
+    raise RuntimeError(f"couldn't find parameter {name} in {header!r}")
 
 
 @dataclass
@@ -378,8 +398,8 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
         salt_str: str,
         raw_data: bytes,
     ) -> bytes:
-        crypto_key = urlsafe_b64decode(crypto_key_str.encode("ascii"))
-        salt = urlsafe_b64decode(salt_str.encode("ascii"))
+        crypto_key = _b64decode_padded(crypto_key_str)
+        salt = _b64decode_padded(salt_str)
         der_data_str = credentials["keys"]["private"]
         der_data = urlsafe_b64decode(der_data_str.encode("ascii") + b"========")
         secret_str = credentials["keys"]["secret"]
@@ -425,8 +445,8 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
         ):
             # The deleted_messages message does not contain data.
             return
-        crypto_key = self._app_data_by_key(msg, "crypto-key")[3:]  # strip dh=
-        salt = self._app_data_by_key(msg, "encryption")[5:]  # strip salt=
+        crypto_key = _header_param(self._app_data_by_key(msg, "crypto-key"), "dh")
+        salt = _header_param(self._app_data_by_key(msg, "encryption"), "salt")
         subtype = self._app_data_by_key(msg, "subtype")
         if TYPE_CHECKING:
             assert self.credentials
@@ -605,7 +625,17 @@ class FcmPushClient:  # pylint:disable=too-many-instance-attributes
             return
 
         if isinstance(msg, DataMessageStanza):
-            self._handle_data_message(msg)
+            try:
+                self._handle_data_message(msg)
+            except Exception:  # pylint: disable=broad-exception-caught
+                # A single malformed message must not stop the client. It is
+                # still acknowledged below, otherwise the server redelivers it
+                # after every reconnect and the client never recovers.
+                _logger.exception(
+                    "Unable to handle data message %s, skipping it",
+                    msg.persistent_id,
+                )
+                self._try_increment_error_count(ErrorType.NOTIFY)
             self.persistent_ids.append(msg.persistent_id)
             if self.config.send_selective_acknowledgements:
                 await self._send_selective_ack(msg.persistent_id)
