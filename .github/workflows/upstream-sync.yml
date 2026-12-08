@@ -67,23 +67,26 @@ jobs:
           base=$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)
           version="${base}.post1"
           tag="v${version}-${UPSTREAM_SHA}"
-          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "Tag $tag exists already."; exit 0
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            git switch -c release-build
+            sed -i "0,/^version = .*/s//version = \"${version}\"/" pyproject.toml
+            git commit -am "Release ${version} (upstream ${UPSTREAM_SHA})"
+            git tag "$tag"
+            git push origin "$tag"
           fi
-          git switch -c release-build
-          sed -i "0,/^version = .*/s//version = \"${version}\"/" pyproject.toml
-          git commit -am "Release ${version} (upstream ${UPSTREAM_SHA})"
-          git tag "$tag"
-          git push origin "$tag"
-          gh release create "$tag" --title "$tag" \
-            --notes "Upstream ${UPSTREAM_SHA} plus own fixes. Install: firebase-messaging @ git+https://github.com/${GITHUB_REPOSITORY}@${tag}"
+          # --repo is required: with an upstream remote, gh would target sdb9696
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$tag" \
+              --notes "Upstream ${UPSTREAM_SHA} plus own fixes. Install: firebase-messaging @ git+https://github.com/${GITHUB_REPOSITORY}@${tag}"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
 
       - name: Open issue on failure
         if: failure()
         run: |
-          gh issue create \
+          gh issue create --repo "$GITHUB_REPOSITORY" \
             --title "Upstream sync failed ($UPSTREAM_SHA)" \
             --body "The weekly sync could not rebase or the tests failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
         env:
