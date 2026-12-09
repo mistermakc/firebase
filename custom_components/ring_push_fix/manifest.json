@@ -1,0 +1,13 @@
+{
+  "domain": "ring_push_fix",
+  "name": "Ring Push Fix",
+  "after_dependencies": ["ring"],
+  "codeowners": ["@mistermakc"],
+  "config_flow": true,
+  "documentation": "https://github.com/mistermakc/firebase",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/mistermakc/firebase/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

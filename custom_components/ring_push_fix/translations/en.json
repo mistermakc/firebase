@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ring Push Fix",
+        "description": "Fixes Ring doorbell push events (firebase-messaging 0.4.5)."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Already configured."
+    }
+  }
+}
